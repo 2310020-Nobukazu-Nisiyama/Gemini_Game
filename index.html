@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Puyo Puyo Clone</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #1a202c;
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #game-container {
+            position: relative;
+            background: #2d3748;
+            border: 4px solid #4a5568;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+        }
+        canvas {
+            display: block;
+            background-color: #000;
+        }
+        .controls {
+            margin-top: 20px;
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+        }
+        .btn {
+            background: #4a5568;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+            user-select: none;
+            cursor: pointer;
+            active:bg-blue-600;
+        }
+        .next-puyo {
+            position: absolute;
+            right: -80px;
+            top: 0;
+            background: #2d3748;
+            padding: 10px;
+            border: 2px solid #4a5568;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="mb-4 text-center">
+        <h1 class="text-3xl font-bold mb-1">PUYO PUYO</h1>
+        <p id="score-display" class="text-xl">Score: 0</p>
+    </div>
+
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="next-container" class="next-puyo">
+            <p class="text-xs text-center mb-2">NEXT</p>
+            <canvas id="nextCanvas"></canvas>
+        </div>
+    </div>
+
+    <div class="controls md:hidden">
+        <div></div>
+        <div class="btn" id="btn-up">回転</div>
+        <div></div>
+        <div class="btn" id="btn-left">左</div>
+        <div class="btn" id="btn-down">下</div>
+        <div class="btn" id="btn-right">右</div>
+    </div>
+
+    <div class="mt-6 text-gray-400 text-sm hidden md:block">
+        操作方法: 矢印キー (左右: 移動, 上: 回転, 下: 加速)
+    </div>
+
+    <script>
+        const COLS = 6;
+        const ROWS = 12;
+        const BLOCK_SIZE = 30;
+        const COLORS = [
+            null,
+            '#FF3E3E', // 赤
+            '#3E3EFF', // 青
+            '#3EFF3E', // 緑
+            '#FFFF3E', // 黄
+            '#FF3EFF'  // 紫
+        ];
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const nextCanvas = document.getElementById('nextCanvas');
+        const nextCtx = nextCanvas.getContext('2d');
+        const scoreElement = document.getElementById('score-display');
+
+        canvas.width = COLS * BLOCK_SIZE;
+        canvas.height = ROWS * BLOCK_SIZE;
+        nextCanvas.width = BLOCK_SIZE;
+        nextCanvas.height = BLOCK_SIZE * 2;
+
+        let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+        let score = 0;
+        let gameOver = false;
+        let isAnimating = false;
+
+        // ぷよの定義
+        let currentPuyo = null;
+        let nextPuyoColors = [getRandomColor(), getRandomColor()];
+
+        function getRandomColor() {
+            return Math.floor(Math.random() * (COLORS.length - 1)) + 1;
+        }
+
+        class PuyoPair {
+            constructor(colors) {
+                this.x = 2;
+                this.y = 0;
+                this.colors = colors; // [軸ぷよ, 回転ぷよ]
+                this.rotation = 0; // 0:上, 1:右, 2:下, 3:左
+            }
+
+            getPositions() {
+                const pos = [{ x: this.x, y: this.y }];
+                switch (this.rotation) {
+                    case 0: pos.push({ x: this.x, y: this.y - 1 }); break; // 上
+                    case 1: pos.push({ x: this.x + 1, y: this.y }); break; // 右
+                    case 2: pos.push({ x: this.x, y: this.y + 1 }); break; // 下
+                    case 3: pos.push({ x: this.x - 1, y: this.y }); break; // 左
+                }
+                return pos;
+            }
+
+            move(dx, dy) {
+                const newX = this.x + dx;
+                const newY = this.y + dy;
+                if (this.isValid(newX, newY, this.rotation)) {
+                    this.x = newX;
+                    this.y = newY;
+                    return true;
+                }
+                return false;
+            }
+
+            rotate() {
+                const newRotation = (this.rotation + 1) % 4;
+                if (this.isValid(this.x, this.y, newRotation)) {
+                    this.rotation = newRotation;
+                } else {
+                    // 壁蹴り試行
+                    if (this.isValid(this.x - 1, this.y, newRotation)) {
+                        this.x -= 1;
+                        this.rotation = newRotation;
+                    } else if (this.isValid(this.x + 1, this.y, newRotation)) {
+                        this.x += 1;
+                        this.rotation = newRotation;
+                    }
+                }
+            }
+
+            isValid(x, y, rot) {
+                const positions = [{ x, y }];
+                switch (rot) {
+                    case 0: positions.push({ x, y: y - 1 }); break;
+                    case 1: positions.push({ x: x + 1, y }); break;
+                    case 2: positions.push({ x, y: y + 1 }); break;
+                    case 3: positions.push({ x: x - 1, y }); break;
+                }
+
+                return positions.every(p => {
+                    return p.x >= 0 && p.x < COLS && p.y < ROWS && (p.y < 0 || grid[p.y][p.x] === 0);
+                });
+            }
+        }
+
+        function spawnPuyo() {
+            currentPuyo = new PuyoPair(nextPuyoColors);
+            nextPuyoColors = [getRandomColor(), getRandomColor()];
+            drawNext();
+            
+            if (!currentPuyo.isValid(currentPuyo.x, currentPuyo.y, currentPuyo.rotation)) {
+                gameOver = true;
+                alert("Game Over! Score: " + score);
+                resetGame();
+            }
+        }
+
+        function resetGame() {
+            grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+            score = 0;
+            scoreElement.innerText = `Score: ${score}`;
+            gameOver = false;
+            spawnPuyo();
+        }
+
+        function drawPuyo(ctx, x, y, colorIndex, size = BLOCK_SIZE) {
+            if (colorIndex === 0) return;
+            ctx.fillStyle = COLORS[colorIndex];
+            ctx.beginPath();
+            ctx.arc(x * size + size/2, y * size + size/2, size/2 - 2, 0, Math.PI * 2);
+            ctx.fill();
+            // 目
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(x * size + size/3, y * size + size/2.5, size/6, 0, Math.PI * 2);
+            ctx.arc(x * size + size/1.5, y * size + size/2.5, size/6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "black";
+            ctx.beginPath();
+            ctx.arc(x * size + size/3, y * size + size/2.5, size/12, 0, Math.PI * 2);
+            ctx.arc(x * size + size/1.5, y * size + size/2.5, size/12, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // グリッドの描画
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    if (grid[r][c] !== 0) {
+                        drawPuyo(ctx, c, r, grid[r][c]);
+                    }
+                }
+            }
+
+            // 現在のぷよ
+            if (currentPuyo && !isAnimating) {
+                const pos = currentPuyo.getPositions();
+                pos.forEach((p, i) => {
+                    drawPuyo(ctx, p.x, p.y, currentPuyo.colors[i]);
+                });
+            }
+        }
+
+        function drawNext() {
+            nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+            drawPuyo(nextCtx, 0, 1, nextPuyoColors[0]);
+            drawPuyo(nextCtx, 0, 0, nextPuyoColors[1]);
+        }
+
+        async function handleDrop() {
+            if (isAnimating || gameOver) return;
+
+            if (!currentPuyo.move(0, 1)) {
+                // 接地
+                isAnimating = true;
+                const pos = currentPuyo.getPositions();
+                pos.forEach((p, i) => {
+                    if (p.y >= 0) grid[p.y][p.x] = currentPuyo.colors[i];
+                });
+                
+                await processChains();
+                isAnimating = false;
+                spawnPuyo();
+            }
+            draw();
+        }
+
+        async function processChains() {
+            let chainCount = 0;
+            while (true) {
+                applyGravity();
+                draw();
+                await new Promise(r => setTimeout(r, 200));
+
+                const matches = findMatches();
+                if (matches.length === 0) break;
+
+                chainCount++;
+                score += matches.length * 10 * chainCount;
+                scoreElement.innerText = `Score: ${score}`;
+
+                // 消去エフェクトの代わりに即座に消す
+                matches.forEach(p => grid[p.r][p.c] = 0);
+                draw();
+                await new Promise(r => setTimeout(r, 300));
+            }
+        }
+
+        function applyGravity() {
+            for (let c = 0; c < COLS; c++) {
+                let emptyRow = ROWS - 1;
+                for (let r = ROWS - 1; r >= 0; r--) {
+                    if (grid[r][c] !== 0) {
+                        const color = grid[r][c];
+                        grid[r][c] = 0;
+                        grid[emptyRow][c] = color;
+                        emptyRow--;
+                    }
+                }
+            }
+        }
+
+        function findMatches() {
+            const matches = [];
+            const visited = Array.from({ length: ROWS }, () => Array(COLS).fill(false));
+
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    if (grid[r][c] !== 0 && !visited[r][c]) {
+                        const group = [];
+                        const color = grid[r][c];
+                        const stack = [{ r, c }];
+                        visited[r][c] = true;
+
+                        while (stack.length > 0) {
+                            const curr = stack.pop();
+                            group.push(curr);
+
+                            const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+                            for (const [dr, dc] of dirs) {
+                                const nr = curr.r + dr;
+                                const nc = curr.c + dc;
+                                if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && 
+                                    !visited[nr][nc] && grid[nr][nc] === color) {
+                                    visited[nr][nc] = true;
+                                    stack.push({ r: nr, c: nc });
+                                }
+                            }
+                        }
+
+                        if (group.length >= 4) {
+                            matches.push(...group);
+                        }
+                    }
+                }
+            }
+            return matches;
+        }
+
+        // キーボード操作
+        window.addEventListener('keydown', e => {
+            if (isAnimating || gameOver) return;
+            switch (e.key) {
+                case 'ArrowLeft': currentPuyo.move(-1, 0); break;
+                case 'ArrowRight': currentPuyo.move(1, 0); break;
+                case 'ArrowDown': handleDrop(); break;
+                case 'ArrowUp': currentPuyo.rotate(); break;
+            }
+            draw();
+        });
+
+        // ボタン操作
+        document.getElementById('btn-left').onclick = () => { if(!isAnimating) { currentPuyo.move(-1, 0); draw(); }};
+        document.getElementById('btn-right').onclick = () => { if(!isAnimating) { currentPuyo.move(1, 0); draw(); }};
+        document.getElementById('btn-up').onclick = () => { if(!isAnimating) { currentPuyo.rotate(); draw(); }};
+        document.getElementById('btn-down').onclick = () => { handleDrop(); };
+
+        // メインループ
+        let lastTime = 0;
+        let dropCounter = 0;
+        let dropInterval = 1000;
+
+        function update(time = 0) {
+            const deltaTime = time - lastTime;
+            lastTime = time;
+
+            dropCounter += deltaTime;
+            if (dropCounter > dropInterval) {
+                handleDrop();
+                dropCounter = 0;
+            }
+
+            requestAnimationFrame(update);
+        }
+
+        window.onload = () => {
+            spawnPuyo();
+            update();
+        };
+    </script>
+</body>
+</html>
